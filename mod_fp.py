@@ -15,6 +15,11 @@ class ModuleFP(PluginModuleBase):
             f'{self.name}_use_shyniscan' : 'False',
             f'{self.name}_ignore_rule' : '',
             f'{self.name}_change_rule' : '',
+            f'{self.name}_plex_ignore_rule' : '',
+            f'{self.name}_plex_change_rule' : '',
+            f'{self.name}_shyni_ignore_rule' : '',
+            f'{self.name}_shyni_change_rule' : '',
+            f'{self.name}_rule_split_seeded' : '',
             f'fp_item_last_list_option' : '',
             f'{self.name}_db_delete_day' : '30',
             f'{self.name}_db_auto_delete' : 'False',
@@ -31,38 +36,53 @@ class ModuleFP(PluginModuleBase):
             use_shyniscan = P.ModelSetting.get_bool(f'{self.name}_use_shyniscan')
             if use_plexscan == False and use_shyniscan == False:
                 return
-            ignore_list = P.ModelSetting.get_list(f'{self.name}_ignore_rule')
-            for ignore in ignore_list:
-                if ignore in db_item.gds_path:
-                    db_item.status = 'IGNORE'
-                    db_item.save()
-                    return
-            change_list = P.ModelSetting.get_list(f'{self.name}_change_rule')
-            ret = db_item.gds_path
-            if ret == None: return
-            for rule in change_list:
-                tmp = rule.split('|')
-                ret = ret.replace(tmp[0].strip(), tmp[1].strip())
-            if ret[0] != '/':
-                ret = ret.replace('/', '\\')
-
-            db_item.local_path = ret
+            if db_item.gds_path == None: return
 
             callback_url = ToolUtil.make_apikey_url("/gds_tool/normal/fp/scan_completed")
             sent = False
-            if use_plexscan:
-                PP = F.PluginManager.get_plugin_instance('plex_mate')
-                if PP is not None:
-                    PP.ModelScanItem(ret, mode=db_item.scan_mode, callback_id=f"gds_tool_{db_item.id}", callback_url=callback_url).save()
+            enabled_count = 0
+            ignored_count = 0
+            local_path = None
+            # 경로 무시·변경 규칙은 대상(Plex/Shyni)별로 따로 적용한다.
+            # 한쪽이 무시 규칙에 걸려도 다른 쪽은 정상 전송한다.
+            for target, use_scan, package_name in (('plex', use_plexscan, 'plex_mate'), ('shyni', use_shyniscan, 'shyni_mate')):
+                if use_scan == False:
+                    continue
+                enabled_count += 1
+                ignore_list = P.ModelSetting.get_list(f'{self.name}_{target}_ignore_rule')
+                is_ignored = False
+                for ignore in ignore_list:
+                    if ignore in db_item.gds_path:
+                        is_ignored = True
+                        break
+                if is_ignored:
+                    ignored_count += 1
+                    continue
+                change_list = P.ModelSetting.get_list(f'{self.name}_{target}_change_rule')
+                ret = db_item.gds_path
+                for rule in change_list:
+                    tmp = rule.split('|')
+                    ret = ret.replace(tmp[0].strip(), tmp[1].strip())
+                if ret[0] != '/':
+                    ret = ret.replace('/', '\\')
+                plugin = F.PluginManager.get_plugin_instance(package_name)
+                if plugin is not None:
+                    plugin.ModelScanItem(ret, mode=db_item.scan_mode, callback_id=f"gds_tool_{db_item.id}", callback_url=callback_url).save()
                     sent = True
-            if use_shyniscan:
-                SP = F.PluginManager.get_plugin_instance('shyni_mate')
-                if SP is not None:
-                    SP.ModelScanItem(ret, mode=db_item.scan_mode, callback_id=f"gds_tool_{db_item.id}", callback_url=callback_url).save()
-                    sent = True
+                # local_path는 컬럼이 하나뿐이라 대표 경로 하나만 남긴다.
+                # 둘 다 전송했는데 변환 경로가 서로 다르면 Shyni 쪽 경로를 우선한다 (현행 운용이 Shyni 중심).
+                if target == 'shyni' or local_path == None:
+                    local_path = ret
+
+            if local_path != None:
+                db_item.local_path = local_path
 
             if sent:
                 db_item.status = "SCAN_REQUEST"
+                db_item.save()
+            elif enabled_count > 0 and ignored_count == enabled_count:
+                # 켤 수 있는 대상이 있는데 전부 무시 규칙에 걸린 경우
+                db_item.status = 'IGNORE'
                 db_item.save()
         except Exception as e: 
             P.logger.error(f"Exception:{str(e)}")
@@ -134,6 +154,30 @@ class ModuleFP(PluginModuleBase):
 
 
     def migration(self):
+        # 대상별 경로 규칙 채우기 (업데이트 후 최초 1회만, 저장형)
+        # 비어 있는 대상별 키는 상위 기본값으로 채워 저장한다.
+        # Shyni는 Plex 설정값을 그대로 가져오고, Plex도 비어 있으면 분리 전에 쓰던
+        # 공통 키(fp_ignore_rule/fp_change_rule) 값을 가져온다.
+        # 채움은 fp_rule_split_seeded 마커가 없을 때만 일어나고, 실행 뒤에는 마커를
+        # 남겨 다시 채우지 않는다 — 사용자가 규칙을 비워서 저장하면 빈 값이 그대로
+        # 유지돼야 하기 때문이다.
+        try:
+            if P.ModelSetting.get_bool(f'{self.name}_rule_split_seeded') == False:
+                for kind in ('ignore', 'change'):
+                    common_value = P.ModelSetting.get(f'{self.name}_{kind}_rule')
+                    plex_key = f'{self.name}_plex_{kind}_rule'
+                    plex_value = P.ModelSetting.get(plex_key)
+                    if (plex_value == None or str(plex_value).strip() == '') and common_value != None and str(common_value).strip() != '':
+                        P.ModelSetting.set(plex_key, common_value)
+                        plex_value = common_value
+                    shyni_key = f'{self.name}_shyni_{kind}_rule'
+                    shyni_value = P.ModelSetting.get(shyni_key)
+                    if (shyni_value == None or str(shyni_value).strip() == '') and plex_value != None and str(plex_value).strip() != '':
+                        P.ModelSetting.set(shyni_key, plex_value)
+                P.ModelSetting.set(f'{self.name}_rule_split_seeded', 'True')
+        except Exception as e:
+            P.logger.error(f"Exception:{str(e)}")
+            P.logger.error(traceback.format_exc())
         try:
             import sqlite3
             db_file = F.app.config['SQLALCHEMY_BINDS'][P.package_name].replace('sqlite:///', '').split('?')[0]
