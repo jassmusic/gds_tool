@@ -19,6 +19,7 @@ class ModuleFP(PluginModuleBase):
             f'{self.name}_plex_change_rule' : '',
             f'{self.name}_shyni_ignore_rule' : '',
             f'{self.name}_shyni_change_rule' : '',
+            f'{self.name}_rule_split_seeded' : '',
             f'fp_item_last_list_option' : '',
             f'{self.name}_db_delete_day' : '30',
             f'{self.name}_db_auto_delete' : 'False',
@@ -153,23 +154,27 @@ class ModuleFP(PluginModuleBase):
 
 
     def migration(self):
-        # 대상별 경로 규칙 채우기 (로드 시점, 저장형)
+        # 대상별 경로 규칙 채우기 (업데이트 후 최초 1회만, 저장형)
         # 비어 있는 대상별 키는 상위 기본값으로 채워 저장한다.
         # Shyni는 Plex 설정값을 그대로 가져오고, Plex도 비어 있으면 분리 전에 쓰던
         # 공통 키(fp_ignore_rule/fp_change_rule) 값을 가져온다.
-        # 한 번 채워진 뒤에는 독립 값이라, 이후 Plex 값을 바꿔도 Shyni가 따라가지 않는다.
+        # 채움은 fp_rule_split_seeded 마커가 없을 때만 일어나고, 실행 뒤에는 마커를
+        # 남겨 다시 채우지 않는다 — 사용자가 규칙을 비워서 저장하면 빈 값이 그대로
+        # 유지돼야 하기 때문이다.
         try:
-            for kind in ('ignore', 'change'):
-                common_value = P.ModelSetting.get(f'{self.name}_{kind}_rule')
-                plex_key = f'{self.name}_plex_{kind}_rule'
-                plex_value = P.ModelSetting.get(plex_key)
-                if (plex_value == None or str(plex_value).strip() == '') and common_value != None and str(common_value).strip() != '':
-                    P.ModelSetting.set(plex_key, common_value)
-                    plex_value = common_value
-                shyni_key = f'{self.name}_shyni_{kind}_rule'
-                shyni_value = P.ModelSetting.get(shyni_key)
-                if (shyni_value == None or str(shyni_value).strip() == '') and plex_value != None and str(plex_value).strip() != '':
-                    P.ModelSetting.set(shyni_key, plex_value)
+            if P.ModelSetting.get_bool(f'{self.name}_rule_split_seeded') == False:
+                for kind in ('ignore', 'change'):
+                    common_value = P.ModelSetting.get(f'{self.name}_{kind}_rule')
+                    plex_key = f'{self.name}_plex_{kind}_rule'
+                    plex_value = P.ModelSetting.get(plex_key)
+                    if (plex_value == None or str(plex_value).strip() == '') and common_value != None and str(common_value).strip() != '':
+                        P.ModelSetting.set(plex_key, common_value)
+                        plex_value = common_value
+                    shyni_key = f'{self.name}_shyni_{kind}_rule'
+                    shyni_value = P.ModelSetting.get(shyni_key)
+                    if (shyni_value == None or str(shyni_value).strip() == '') and plex_value != None and str(plex_value).strip() != '':
+                        P.ModelSetting.set(shyni_key, plex_value)
+                P.ModelSetting.set(f'{self.name}_rule_split_seeded', 'True')
         except Exception as e:
             P.logger.error(f"Exception:{str(e)}")
             P.logger.error(traceback.format_exc())
