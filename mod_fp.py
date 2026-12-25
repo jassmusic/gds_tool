@@ -2,7 +2,6 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin
 
 from flask import abort
 
@@ -101,9 +100,12 @@ class ModuleFP(PluginModuleBase):
                     ret,
                     mode=db_item.scan_mode,
                     callback_id=f"gds_tool_{db_item.id}",
-                    callback_url=urljoin(
-                        F.SystemModelSetting.get('ddns'),
-                        "/gds_tool/api/fp/scan_completed",
+                    # /api/ 경로는 프레임워크 check_api가 POST 폼 데이터의
+                    # apikey를 요구하는데, 스캔 완료 콜백 전송 측은 apikey를
+                    # 폼에 넣지 않아 403으로 상태가 반영되지 않는다.
+                    # apikey를 쿼리에 실어 검증하는 /normal/ 경로를 쓴다.
+                    callback_url=ToolUtil.make_apikey_url(
+                        "/gds_tool/normal/fp/scan_completed"
                     ),
                 ).save()
                 sent = True
@@ -147,10 +149,7 @@ class ModuleFP(PluginModuleBase):
                 'msg': f'GDS Tool DB 초기화 실패로 요청을 차단했습니다: {self._migration_error}',
             }), 503
         if sub == 'scan_completed':
-            P.logger.warning(
-                '사용 중단 예정인 콜백 경로입니다: /normal/fp/scan_completed. '
-                '/api/fp/scan_completed 경로를 사용하세요.'
-            )
+            # 스캔 완료 콜백의 정식 경로다. 이유는 callback_url 생성 쪽 주석 참조.
             if F.SystemModelSetting.get_bool('use_apikey'):
                 apikey = req.form.get('apikey') or req.args.get('apikey')
                 if apikey != F.SystemModelSetting.get('apikey'):
