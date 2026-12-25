@@ -1200,7 +1200,13 @@ def _inspect_fp_v7_migration_state(
 def _initialize_pristine_fp_v7_schema_marker(
     connection: sqlite3.Connection,
 ) -> bool:
-    """신규 설치의 빈 프로필 기반 스키마에 v7 초기화 표식을 만든다."""
+    """빈 프로필 기반 Dispatch 스키마에 v7 초기화 표식을 만든다.
+
+    신규 설치뿐 아니라 Dispatch 도입 전 버전에서 업그레이드하는 경우도
+    해당한다. 그 경우 ORM create_all이 빈 Dispatch 테이블만 먼저 만들고
+    기존 fp_item 이력은 그대로 남아 있는데, 잃을 Dispatch 설정·작업·로그가
+    없으므로 표식을 만들어도 안전하다.
+    """
     tables = {
         row[0] for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'"
@@ -1218,9 +1224,10 @@ def _initialize_pristine_fp_v7_schema_marker(
     ):
         return False
 
-    # 신규 설치는 ORM이 만든 프로필·그룹·동작·작업·로그 테이블이 모두 비어 있다.
-    # 기존 DB의 불완전한 마이그레이션이나 사용자 데이터는 자동 복구하지 않는다.
-    for table_name in required_tables:
+    # ORM이 만든 프로필·그룹·동작·작업·로그 테이블이 모두 비어 있어야 한다.
+    # fp_item은 Dispatch 설정이 아니라 수신 이력이므로 비어 있지 않아도 된다.
+    # Dispatch 데이터가 있는 기존 DB의 불완전한 마이그레이션은 자동 복구하지 않는다.
+    for table_name in required_tables - {'fp_item'}:
         quoted_name = table_name.replace('"', '""')
         if connection.execute(
             f'SELECT 1 FROM "{quoted_name}" LIMIT 1'
@@ -1378,7 +1385,7 @@ def migrate_fp_v6_to_v7(db_file: str | Path) -> list[str]:
         connection.execute('BEGIN IMMEDIATE')
         changes = []
         if _initialize_pristine_fp_v7_schema_marker(connection):
-            changes.append('신규 설치의 빈 프로필 기반 스키마 초기화 표식 생성')
+            changes.append('빈 프로필 기반 Dispatch 스키마 초기화 표식 생성')
         state = _inspect_fp_v7_migration_state(connection)
         backup_ready = _restore_fp_v7_configuration_marker(
             connection, db_path, state, changes,
