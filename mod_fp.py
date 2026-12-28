@@ -2,6 +2,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin
 
 from flask import abort
 
@@ -100,12 +101,13 @@ class ModuleFP(PluginModuleBase):
                     ret,
                     mode=db_item.scan_mode,
                     callback_id=f"gds_tool_{db_item.id}",
-                    # /api/ 경로는 프레임워크 check_api가 POST 폼 데이터의
-                    # apikey를 요구하는데, 스캔 완료 콜백 전송 측은 apikey를
-                    # 폼에 넣지 않아 403으로 상태가 반영되지 않는다.
-                    # apikey를 쿼리에 실어 검증하는 /normal/ 경로를 쓴다.
-                    callback_url=ToolUtil.make_apikey_url(
-                        "/gds_tool/normal/fp/scan_completed"
+                    # 콜백은 /api/ 경로로 받는다. 프레임워크 check_api가
+                    # POST 폼 데이터의 apikey를 검증하므로, 인증 없는
+                    # status 주입(Stored XSS 체인)이 막힌다. 전송 측
+                    # plex_mate·shyni_mate가 apikey를 폼에 넣어 보낸다.
+                    callback_url=urljoin(
+                        F.SystemModelSetting.get('ddns'),
+                        "/gds_tool/api/fp/scan_completed",
                     ),
                 ).save()
                 sent = True
@@ -149,7 +151,13 @@ class ModuleFP(PluginModuleBase):
                 'msg': f'GDS Tool DB 초기화 실패로 요청을 차단했습니다: {self._migration_error}',
             }), 503
         if sub == 'scan_completed':
-            # 스캔 완료 콜백의 정식 경로다. 이유는 callback_url 생성 쪽 주석 참조.
+            # 옛 콜백 경로다. 새 콜백은 /api/fp/scan_completed를 쓴다.
+            # 이미 등록된 항목의 콜백이 이 경로로 올 수 있어 유지하되,
+            # apikey 검증은 그대로 적용한다.
+            P.logger.warning(
+                '사용 중단 예정인 콜백 경로입니다: /normal/fp/scan_completed. '
+                '/api/fp/scan_completed 경로를 사용하세요.'
+            )
             if F.SystemModelSetting.get_bool('use_apikey'):
                 apikey = req.form.get('apikey') or req.args.get('apikey')
                 if apikey != F.SystemModelSetting.get('apikey'):
@@ -163,9 +171,37 @@ class ModuleFP(PluginModuleBase):
                 'msg': f'GDS Tool DB 초기화 실패로 요청을 차단했습니다: {self._migration_error}',
             }), 503
         if sub == 'scan_completed':
-            callback_id = req.form['callback_id']
-            db_item = ModelFPItem.get_by_id(callback_id.split('_')[-1])
-            db_item.status = req.form['status']
+            callback_id = req.form.get('callback_id', '')
+            status = req.form.get('status', '')
+            # status는 목록 화면에 표시되므로 허용된 완료 상태만 받는다.
+            # 임의 문자열을 저장하면 Stored XSS의 재료가 된다.
+            allowed_status = {
+                'FINISH_ADD', 'FINISH_ADD_FOLDER',
+                'FINISH_ADD_ALREADY_IN_DB', 'FINISH_ALREADY_IN_QUEUE',
+                'FINISH_INVALID_MODE', 'FINISH_NOT_FIND_IN_LIBRARY',
+                'FINISH_NOT_FIND_LIBRARY', 'FINISH_REFRESH',
+                'FINISH_SCANNING', 'FINISH_SHYNI', 'FINISH_SHYNI_FAILED',
+                'FINISH_TIMEOVER',
+            }
+            if status not in allowed_status:
+                P.logger.warning(
+                    '스캔 완료 콜백 status 거부: callback_id=%s status=%r',
+                    callback_id,
+                    status,
+                )
+                return jsonify({'ret': 'success', 'msg': 'invalid status ignored'})
+            item_id = callback_id.split('_')[-1] if callback_id else ''
+            db_item = ModelFPItem.get_by_id(item_id) if item_id.isdigit() else None
+            if db_item is None:
+                # 삭제됐거나 DB 복구로 사라진 항목의 늦은 콜백이다.
+                # 반영할 대상이 없으므로 오류로 만들지 않고 로그만 남긴다.
+                P.logger.warning(
+                    '스캔 완료 콜백 대상 없음: callback_id=%s status=%s',
+                    callback_id,
+                    status,
+                )
+                return jsonify({'ret': 'success', 'msg': 'callback target not found'})
+            db_item.status = status
             db_item.save()
             return jsonify({'ret':'success'})
         if sub == 'broadcast':
